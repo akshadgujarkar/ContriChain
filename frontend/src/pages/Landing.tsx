@@ -2,12 +2,26 @@ import { motion } from 'framer-motion';
 import { Link2, Github, Wallet, ArrowRight, Shield, GitBranch, BarChart3 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useNavigate } from 'react-router-dom';
+import { useContext } from 'react';
+import { AuthProvider, useAuth } from '@/contexts/GitHubAuth';
 
 export default function Landing() {
   const navigate = useNavigate();
+     const {loginWithGithub , loading , user} = useAuth()
+
+  const handleGitHubLogin = async() => {
+    try {
+      const res = await loginWithGithub()
+      alert(JSON.stringify(res))
+      navigate('/dashboard')
+    }
+    catch(e) {
+      alert("problem in signup ")
+    }
+  }
 
   const features = [
-    { icon: Github, title: 'GitHub-Driven', desc: 'Contributions pulled directly from GitHub API — no manual input.' },
+    { icon: Github, title: 'GitHub-Driven', desc: 'Contributions pulled directly from GitHub API â€” no manual input.' },
     { icon: Shield, title: 'Cryptographic Proofs', desc: 'Merkle trees guarantee data integrity. Verify anytime.' },
     { icon: BarChart3, title: 'Fair Scoring', desc: 'Deterministic formula: commits, PRs, issues, lines of code.' },
   ];
@@ -62,7 +76,7 @@ export default function Landing() {
           >
             <Button
               className="w-full gap-2 gradient-primary text-primary-foreground hover:opacity-90 transition-opacity"
-              onClick={() => navigate('/dashboard')}
+              onClick={() => handleGitHubLogin()}
             >
               <Github className="h-4 w-4" />
               Sign in with GitHub
@@ -105,7 +119,7 @@ export default function Landing() {
 
       {/* Footer */}
       <footer className="border-t border-border px-6 py-4 text-center text-xs text-muted-foreground">
-        ContriChain — GitHub data → deterministic scores → Merkle proofs → on-chain roots
+        ContriChain â€” GitHub data â†’ deterministic scores â†’ Merkle proofs â†’ on-chain roots
       </footer>
     </div>
   );

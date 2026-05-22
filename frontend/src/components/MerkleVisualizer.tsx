@@ -1,8 +1,8 @@
 import { motion } from 'framer-motion';
-import { type MerkleNode } from '@/lib/merkle';
+import { type MerkleVisualNode } from '@/lib/utils';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
-function TreeNode({ node, depth = 0, index = 0 }: { node: MerkleNode; depth?: number; index?: number }) {
+function TreeNode({ node, depth = 0, index = 0 }: { node: MerkleVisualNode; depth?: number; index?: number }) {
   const isLeaf = !node.left && !node.right;
   const shortHash = node.hash.slice(0, 10) + '...';
   const isRoot = depth === 0;
@@ -63,7 +63,7 @@ function TreeNode({ node, depth = 0, index = 0 }: { node: MerkleNode; depth?: nu
   );
 }
 
-export function MerkleVisualizer({ tree }: { tree: MerkleNode }) {
+export function MerkleVisualizer({ tree }: { tree: MerkleVisualNode }) {
   return (
     <div className="overflow-x-auto py-6">
       <div className="flex justify-center min-w-[600px]">

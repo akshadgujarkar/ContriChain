@@ -1,16 +1,18 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Plus, Users, LogIn, X, Sparkles, Copy } from 'lucide-react';
+import { Plus, Users, LogIn, Sparkles } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useTeam } from '@/contexts/TeamContext';
 import { useToast } from '@/hooks/use-toast';
+import { useFirebase } from '@/contexts/EtherContext';
+import { config } from '../../config';
+import contract from '../lib/ContriChain.json';
+import { useWatchContractEvent, useWriteContractSync, useAccount, useConnection } from 'wagmi';
 
 const createSchema = z.object({
   name: z.string().trim().min(2, 'Name must be at least 2 characters').max(50, 'Name too long'),
@@ -24,16 +26,35 @@ const createSchema = z.object({
 });
 
 const joinSchema = z.object({
+  githubUsername: z.string(),
   inviteCode: z.string().trim().min(4, 'Code must be at least 4 characters').max(20, 'Code too long'),
 });
 
 type CreateForm = z.infer<typeof createSchema>;
 type JoinForm = z.infer<typeof joinSchema>;
+type PendingCreate = {
+  leader: `0x${string}`;
+  repo: string;
+};
+type PendingJoin = {
+  member: `0x${string}`;
+  teamCode: string;
+};
 
 export function TeamModal() {
   const [open, setOpen] = useState(false);
-  const { createTeam, joinTeam } = useTeam();
+  const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null);
+  const [pendingJoin, setPendingJoin] = useState<PendingJoin | null>(null);
   const { toast } = useToast();
+  const { chain } = useConnection({ config });
+  const { address: account } = useAccount();
+  const writeContractSync = useWriteContractSync({ config });
+  const dbFunctions = useFirebase();
+
+  const contractAddress = useMemo(
+    () => (import.meta.env.VITE_CONTRACT_ADDRESS || import.meta.env.CONTRACT_ADDRESS) as `0x${string}`,
+    []
+  );
 
   const createForm = useForm<CreateForm>({
     resolver: zodResolver(createSchema),
@@ -42,25 +63,145 @@ export function TeamModal() {
 
   const joinForm = useForm<JoinForm>({
     resolver: zodResolver(joinSchema),
-    defaultValues: { inviteCode: '' },
+    defaultValues: { inviteCode: '', githubUsername: '' },
   });
 
-  const onCreateSubmit = (data: any) => {
-    const validated = data as { name: string; repo: string; hackathonStart: string; hackathonEnd: string };
-    createTeam(validated);
-    toast({ title: '🎉 Team Created!', description: `"${validated.name}" is ready. Share the invite code with your team.` });
-    setOpen(false);
-    createForm.reset();
-  };
+  // useWatchContractEvent — cast address
+  useWatchContractEvent({
+    config,
+    abi: contract["abi"],
+    address: contractAddress as `0x${string}`,   // ← add the cast
+    eventName: 'TeamCreated',
+    onLogs(logs) {
+      if (!pendingCreate) return;
 
-  const onJoinSubmit = (data: JoinForm) => {
-    const team = joinTeam(data.inviteCode);
-    if (team) {
-      toast({ title: '✅ Joined Team', description: `You joined "${team.name}"` });
+      const matched = logs.find((log) => {
+        const args = (log as any).args as { leader?: string; repoLink?: string } | undefined;
+        const leader = args?.leader?.toLowerCase();
+        const repoLink = args?.repoLink;
+        return (
+          leader === pendingCreate.leader.toLowerCase() &&
+          repoLink === pendingCreate.repo
+        );
+      });
+      
+      if (!matched) return;
+      toast({ title: 'Team Created!' ,description: `Team is successfully created by ${account}`});
+
+      setPendingCreate(null);
+      setOpen(false);
+      createForm.reset();
+    },
+  });
+
+  useWatchContractEvent({
+    config,
+    abi: contract.abi,
+    address: contractAddress as `0x${string}`,
+    eventName: 'ContributorAdded',
+    onLogs(logs) {
+      if (!pendingJoin) return;
+
+      const matched = logs.find((log) => {
+        const args = (log as any).args as { contri?: string; teamCode?: string } | undefined;
+        const member = args?.contri?.toLowerCase();
+        const teamCode = args?.teamCode;
+        return (
+          member === pendingJoin.member.toLowerCase() &&
+          teamCode === pendingJoin.teamCode
+        );
+      });
+
+      if (!matched) return;
+
+      toast({
+        title: 'Contributor Added!',
+        description: `Joined team code ${pendingJoin.teamCode}`,
+      });
+      setPendingJoin(null);
       setOpen(false);
       joinForm.reset();
-    } else {
-      joinForm.setError('inviteCode', { message: 'Invalid invite code. Check and try again.' });
+    },
+  });
+
+  const onCreateSubmit = async (data: CreateForm) => {
+    try {
+      const leaderAddress = localStorage.getItem('address');
+      if (!leaderAddress) {
+        throw new Error('Missing wallet address');
+      }
+
+      const { inviteCode } = await dbFunctions.createTeam({
+        teamName: data.name,
+        repoLink: data.repo,
+        leader: leaderAddress,
+        startEndDate: data.hackathonStart,
+        merkleTreeHash: [],
+        snapShotArray: null,
+        members: [],
+        rewardAddress: leaderAddress,
+      });
+      if (inviteCode) localStorage.setItem('inviteCode', inviteCode);
+
+      setPendingCreate({
+        leader: leaderAddress as `0x${string}`,
+        repo: data.repo,
+      });
+
+      // writeContractSync.mutate — add chain and account
+      writeContractSync.mutate({
+        abi: contract.abi,
+        address: contractAddress as `0x${string}`,
+        functionName: 'createTeam',
+        args: [leaderAddress as `0x${string}`, data.repo, inviteCode],
+        chain,        // ← add this
+        account,      // ← add this
+      });
+      toast({
+        title: 'Transaction submitted',
+        description: `Waiting for TeamCreated event for "${data.name}".`,
+      });
+    } catch (e) {
+      setPendingCreate(null);
+      console.error('Create team failed:', e);
+      alert('error while creating team in firebase');
+    }
+  };
+
+  const onJoinSubmit = async (data: JoinForm) => {
+    try {
+      const memberAddress = localStorage.getItem('address');
+      if (!memberAddress) {
+        alert('First connect the wallet');
+        return;
+      }
+      const team = await dbFunctions.joinTeamByCode(data.inviteCode, memberAddress, data.githubUsername);
+      if (team) {
+        setPendingJoin({
+          member: memberAddress as `0x${string}`,
+          teamCode: data.inviteCode,
+        });
+
+        writeContractSync.mutate({
+          abi: contract.abi,
+          address: contractAddress as `0x${string}`,
+          functionName: 'addContributor',
+          args: [memberAddress as `0x${string}`, data.inviteCode],
+          chain,
+          account,
+        });
+
+        toast({
+          title: 'Transaction submitted',
+          description: `Waiting for ContributorAdded event for "${team.teamName}".`,
+        });
+      } else {
+        joinForm.setError('inviteCode', { message: 'Invalid invite code. Check and try again.' });
+      }
+      localStorage.setItem('inviteCode', data.inviteCode);
+    } catch (e) {
+      setPendingJoin(null);
+      alert('error while joining team' + e);
     }
   };
 
@@ -138,6 +279,13 @@ export function TeamModal() {
                 <Input id="code" placeholder="ALPHA-2026" className="font-mono uppercase" {...joinForm.register('inviteCode')} />
                 {joinForm.formState.errors.inviteCode && (
                   <p className="text-xs text-destructive">{joinForm.formState.errors.inviteCode.message}</p>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="username" className="text-xs">Github Username</Label>
+                <Input id="username" placeholder="github username" className="font-mono" {...joinForm.register('githubUsername')} />
+                {joinForm.formState.errors.githubUsername && (
+                  <p className="text-xs text-destructive">{joinForm.formState.errors.githubUsername.message}</p>
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
