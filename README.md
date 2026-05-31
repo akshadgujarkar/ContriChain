@@ -1,338 +1,121 @@
-# Sample Hardhat Project
+﻿# ContriChain
 
-This project demonstrates a basic Hardhat use case. It comes with a sample contract, a test for that contract, and a Hardhat Ignition module that deploys that contract.
+ContriChain is a Solidity + Hardhat project for transparent team-based contribution tracking and reward distribution using Merkle proofs.
 
-Try running some of the following tasks:
+## What this project solves
 
-```shell
-npx hardhat help
-npx hardhat test
-REPORT_GAS=true npx hardhat test
+ContriChain solves the following problems:
+
+- **Team registration and ownership**: create team records with a leader and repository link.
+- **Contributor enrollment**: add contributor addresses to a team.
+- **Verifiable contribution claims**: store Merkle roots on-chain and verify contributor proofs without revealing all score data.
+- **Reward pool funding**: let the team leader deposit reward funds into the contract.
+- **Fair reward distribution**: distribute the reward pool based on off-chain computed scores.
+- **Gas-efficient proof verification**: validate contributions on-chain without storing every score.
+- **Tamper resistance**: prevent invalid payouts using Merkle proof validation.
+
+## Project structure
+
+- `contracts/ContriChain.sol` - core smart contract for team registration, contributor management, Merkle root storage, reward deposits, and distribution.
+- `hardhat.config.ts` - Hardhat configuration using Solidity `0.8.28`.
+- `package.json` - project dependencies and dev tools.
+- `frontend/` - React/Vite frontend scaffold for building user interaction with the contract.
+
+## Key features
+
+- Register a team with a leader, repository link, and unique team code.
+- Add contributors to the registered team.
+- Store one or more Merkle roots on-chain to represent contribution snapshots.
+- Deposit reward funds into the team reward pool by the team leader.
+- Verify contributor eligibility via Merkle proofs.
+- Distribute the entire reward pool proportionally to contributors based on score weights.
+
+## Smart contract functions
+
+### `createTeam(address leader, string repoLink, string teamCode)`
+Register a new team and store its metadata.
+
+### `addContributor(address contriAddress, string teamCode)`
+Add a contributor address to a team.
+
+### `addMerkleRoots(bytes32 rootHash, string teamCode)`
+Store a new Merkle root for a team's contributions.
+
+### `getMerkleRoots(string teamCode)`
+Retrieve stored Merkle roots for a team.
+
+### `addReward(string teamCode)`
+Deposit ETH into the team reward pool. Only the team leader may call this.
+
+### `verifyRoot(address member, uint104 score, bytes32 root, bytes32[] proof)`
+Verify an individual contributor's proof against a Merkle root.
+
+### `distributeReward(string teamCode, address[] contributors, uint104[] scores, bytes32[] proofs)`
+Distribute the current reward pool among contributors by verifying their proofs against the latest stored Merkle root.
+
+## How it works
+
+1. Contributions and scores are computed off-chain.
+2. A Merkle tree is built from contributor addresses and scores.
+3. The Merkle root is stored on-chain through `addMerkleRoots`.
+4. The team leader funds the reward pool using `addReward`.
+5. `distributeReward` validates proofs and sends each contributor their earned share.
+
+## What this project does NOT do
+
+- It does not calculate contribution scores on-chain.
+- It does not build Merkle proofs on-chain.
+- It does not retain an unbounded history of individual rewards per contributor.
+
+## Setup
+
+Install dependencies:
+
+```bash
+npm install
+```
+
+Compile contracts:
+
+```bash
+npx hardhat compile
+```
+
+Run a local development node:
+
+```bash
 npx hardhat node
-npx hardhat ignition deploy ./ignition/modules/Lock.ts
 ```
 
+Run tests:
 
-
-Good instinct—but you need to be careful here.
-
-If you try to make the contract “automatically distribute rewards based on scores” **without tying it to the Merkle proof**, you’ll break your core trust model.
-
-So the correct way is:
-
-> ❗ **Distribution must be proof-based, not score-recomputed on-chain**
-
----
-
-# 🧠 Correct Design for Reward Distribution
-
-Instead of:
-❌ “contract calculates rewards”
-
-You should do:
-✅ “contract verifies entitlement via Merkle proof and releases funds”
-
----
-
-# 🔐 What Changes in Your System
-
-When building the Merkle tree, include **reward amount inside each leaf**.
-
-### Updated Leaf Structure
-
-```ts
-leaf = keccak256(
-  encodePacked(
-    address,
-    score,
-    rewardAmount
-  )
-)
+```bash
+npx hardhat test
 ```
 
-👉 Now the contract doesn’t need to calculate anything.
+## Recommended commands
 
-It just verifies:
+- `npx hardhat compile`
+- `npx hardhat test`
+- `npx hardhat node`
 
-> “This user is entitled to THIS reward”
+## Frontend
 
----
+The `frontend/` folder contains a React/Vite app scaffold for interacting with the contract.
 
-# 🧾 FULL PRODUCTION CONTRACT (WITH REWARD DISTRIBUTION)
+## Why Merkle proofs?
 
-This version:
+Merkle proofs let the contract verify contributor-specific score data without storing every score on-chain. This keeps the contract lightweight, secure, and permissionless.
 
-* Stores snapshot
-* Stores total reward pool
-* Lets users claim rewards trustlessly
-* Prevents double claims
+## Notes
 
----
+- Score and reward calculations should be done off-chain using integer arithmetic.
+- Proof data must use the same encoding scheme as the smart contract.
+- The contract only distributes the available pool; reward shares should sum to the deposited amount.
 
-```solidity id="contrichain-rewards"
-// SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+## Future improvements
 
-import "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
-import "@openzeppelin/contracts/access/Ownable.sol";
-import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
-
-contract ContriChainRewards is Ownable, ReentrancyGuard {
-
-    struct Snapshot {
-        bytes32 merkleRoot;
-        uint256 totalPool;
-        uint256 timestamp;
-        bool exists;
-    }
-
-    // snapshotId => Snapshot
-    mapping(string => Snapshot) public snapshots;
-
-    // snapshotId => user => claimed
-    mapping(string => mapping(address => bool)) public claimed;
-
-    event SnapshotStored(
-        string snapshotId,
-        bytes32 merkleRoot,
-        uint256 totalPool
-    );
-
-    event RewardClaimed(
-        string snapshotId,
-        address user,
-        uint256 amount
-    );
-
-    constructor(address initialOwner) Ownable(initialOwner) {}
-
-    // 🧊 Store snapshot + fund reward pool
-    function storeSnapshot(
-        string calldata snapshotId,
-        bytes32 merkleRoot
-    ) external payable onlyOwner {
-
-        require(!snapshots[snapshotId].exists, "Snapshot exists");
-        require(msg.value > 0, "No reward pool");
-
-        snapshots[snapshotId] = Snapshot({
-            merkleRoot: merkleRoot,
-            totalPool: msg.value,
-            timestamp: block.timestamp,
-            exists: true
-        });
-
-        emit SnapshotStored(snapshotId, merkleRoot, msg.value);
-    }
-
-    // 🔍 Verify proof (same as before)
-    function verifyUser(
-        string calldata snapshotId,
-        bytes32 leaf,
-        bytes32[] calldata proof
-    ) public view returns (bool) {
-
-        Snapshot memory snap = snapshots[snapshotId];
-        require(snap.exists, "Snapshot not found");
-
-        return MerkleProof.verify(proof, snap.merkleRoot, leaf);
-    }
-
-    // 💰 Claim reward
-    function claimReward(
-        string calldata snapshotId,
-        uint256 score,
-        uint256 rewardAmount,
-        bytes32[] calldata proof
-    ) external nonReentrant {
-
-        require(!claimed[snapshotId][msg.sender], "Already claimed");
-
-        // recreate leaf
-        bytes32 leaf = keccak256(
-            abi.encodePacked(msg.sender, score, rewardAmount)
-        );
-
-        bool valid = verifyUser(snapshotId, leaf, proof);
-        require(valid, "Invalid proof");
-
-        claimed[snapshotId][msg.sender] = true;
-
-        // transfer reward
-        (bool success, ) = msg.sender.call{value: rewardAmount}("");
-        require(success, "Transfer failed");
-
-        emit RewardClaimed(snapshotId, msg.sender, rewardAmount);
-    }
-
-    // 📦 Read root (for your frontend verification feature)
-    function getMerkleRoot(string calldata snapshotId)
-        external
-        view
-        returns (bytes32)
-    {
-        return snapshots[snapshotId].merkleRoot;
-    }
-}
-```
-
----
-
-# 🔄 How Your Frontend Must Change
-
-## 🟢 STEP 1 — Compute Rewards OFF-CHAIN
-
-```ts
-const totalScore = users.reduce((sum, u) => sum + u.score, 0)
-
-users.forEach(u => {
-  u.reward = (u.score / totalScore) * totalPool
-})
-```
-
----
-
-## 🟢 STEP 2 — Build Leaves (IMPORTANT)
-
-```ts
-import { encodePacked, keccak256 } from "viem"
-
-function createLeaf(user) {
-  return keccak256(
-    encodePacked(
-      ["address", "uint256", "uint256"],
-      [user.wallet, user.score, user.reward]
-    )
-  )
-}
-```
-
----
-
-## 🟢 STEP 3 — Merkle Tree
-
-```ts
-const leaves = users.map(createLeaf)
-
-const tree = new MerkleTree(leaves, keccak256, {
-  sortPairs: true
-})
-```
-
----
-
-## 🟢 STEP 4 — Claim Flow (Frontend)
-
-```ts
-const proof = tree.getHexProof(leaf)
-
-await writeContract({
-  address: CONTRACT_ADDRESS,
-  abi: CONTRACT_ABI,
-  functionName: "claimReward",
-  args: [
-    snapshotId,
-    user.score,
-    user.reward,
-    proof
-  ]
-})
-```
-
----
-
-# 🔍 Why This Is Correct
-
-| Approach                    | Problem                         |
-| --------------------------- | ------------------------------- |
-| Contract calculates rewards | ❌ expensive + not deterministic |
-| Backend sends rewards       | ❌ centralized trust             |
-| Merkle proof-based claim    | ✅ trustless + scalable          |
-
----
-
-# 🧠 Security Guarantees
-
-✔ No one can:
-
-* Fake score
-* Increase reward
-* Claim twice
-* Modify snapshot
-
-✔ Even YOU (admin) cannot cheat after root is stored
-
----
-
-# ⚠️ Critical Things You MUST Handle
-
-### 1. Precision
-
-Use integers (no floats):
-
-```ts
-reward = Math.floor(...)
-```
-
----
-
-### 2. Sum of rewards ≤ totalPool
-
----
-
-### 3. Same encoding everywhere
-
-Mismatch = ❌ broken proofs
-
----
-
-# 🚀 UX You Can Add
-
-* “Claim Reward” button per user
-* Claim status badge:
-
-  * ✅ Claimed
-  * ⏳ Not claimed
-* Progress bar:
-
-  * % of pool distributed
-* Copy proof button
-
----
-
-# 🔥 Final Insight
-
-Your system becomes:
-
-```id="flow2"
-GitHub → Score → Firebase Snapshot
-        ↓
-Reward Calculation (off-chain)
-        ↓
-Merkle Tree (score + reward)
-        ↓
-Smart Contract (root + funds)
-        ↓
-Users claim with proof
-```
-
----
-
-# If you want next:
-
-I can help you with:
-
-* Full **claim UI page**
-* Proof generator API route
-* Gas optimization tricks
-* Deploy to **Polygon / Base / Sepolia**
-* Add **ERC20 token rewards instead of ETH**
-
-Just tell me 👍
-
-
-Step to do. 
-Analysis the frontend 
-make the contract function according to the frontend
-connect firebase with offchain data
-then connect contract with the frontend
+- Add per-user claim tracking to prevent duplicate payouts.
+- Add snapshot IDs for multiple distribution cycles.
+- Add frontend UI for proof generation and claim status.
+- Add dedicated tests for `ContriChain.sol` and reward distribution flows.
